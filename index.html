@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SWF Player</title>
+  <style>
+    :root { color-scheme: dark; --bg:#07111f; --panel:#101f33; --line:#25415f; --cyan:#35d9ff; --muted:#9bb1c9; }
+    * { box-sizing:border-box; }
+    body { margin:0; min-height:100vh; padding:28px 16px; font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
+      color:#eef8ff; background:radial-gradient(ellipse at top,#12345a 0,#07111f 58%); }
+    main { width:min(100%,1050px); margin:auto; }
+    header { text-align:center; margin:10px 0 26px; }
+    h1 { margin:0 0 8px; font-size:clamp(2rem,5vw,3rem); letter-spacing:.04em; color:var(--cyan); text-shadow:0 0 22px #35d9ff55; }
+    header p { margin:0; color:var(--muted); }
+    .panel { background:#101f33ee; border:1px solid var(--line); border-radius:18px; padding:20px; box-shadow:0 18px 50px #0006; }
+    .tabs { display:flex; gap:8px; margin-bottom:16px; flex-wrap:wrap; }
+    button, .file-label { border:1px solid #376083; border-radius:10px; padding:11px 16px; color:#eaf8ff; background:#17324d; font:inherit; cursor:pointer; }
+    button:hover, .file-label:hover { border-color:var(--cyan); background:#1c4261; }
+    button.primary { background:#087da0; border-color:#20c9f1; font-weight:700; }
+    button:disabled { opacity:.45; cursor:not-allowed; }
+    .tab[aria-selected="true"] { background:#087da0; border-color:var(--cyan); }
+    .input-row { display:flex; gap:10px; }
+    input[type=url] { min-width:0; flex:1; padding:12px 14px; color:#fff; background:#081625; border:1px solid #34516d; border-radius:10px; font:inherit; }
+    input[type=file] { display:none; }
+    .hint { color:var(--muted); font-size:.9rem; line-height:1.6; margin:12px 0 0; }
+    .hidden { display:none !important; }
+    .status { min-height:24px; margin:14px 0 0; color:#a9eaff; font-size:.92rem; }
+    .stage-wrap { margin-top:18px; }
+    .stage-head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:10px; flex-wrap:wrap; }
+    .stage-head strong { color:#c8eaff; }
+    #stage { width:100%; min-height:300px; display:flex; align-items:center; justify-content:center; overflow:hidden;
+      background:#02070d; border:1px solid #29445f; border-radius:14px; }
+    #stage ruffle-player { width:100%; height:min(68vh,650px); min-height:300px; }
+    .empty { padding:60px 18px; text-align:center; color:#718ba5; }
+    .foot { margin:18px 4px 0; color:#8198b1; font-size:.82rem; line-height:1.6; }
+    @media(max-width:600px) { body{padding:18px 10px}.panel{padding:14px}.input-row{flex-direction:column}#stage ruffle-player{height:55vh} }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>SWF PLAYER</h1>
+    <p>SWFファイルを読み込んでブラウザで再生</p>
+  </header>
+
+  <section class="panel">
+    <div class="tabs" role="tablist" aria-label="読み込み方法">
+      <button class="tab" id="urlTab" role="tab" aria-selected="true" type="button">URLから読み込む</button>
+      <button class="tab" id="fileTab" role="tab" aria-selected="false" type="button">ファイルをアップロード</button>
+    </div>
+
+    <div id="urlPanel">
+      <div class="input-row">
+        <input id="swfUrl" type="url" placeholder="https://example.com/game.swf" autocomplete="url">
+        <button class="primary" id="loadUrl" type="button">読み込む</button>
+      </div>
+      <p class="hint">SWFファイルのURLを入力してください。URL先のサーバー設定（CORS）によっては読み込めない場合があります。</p>
+    </div>
+
+    <div id="filePanel" class="hidden">
+      <div class="input-row">
+        <label class="file-label" for="swfFile">SWFファイルを選択</label>
+        <span id="fileName" class="hint">ファイルが選択されていません</span>
+      </div>
+      <input id="swfFile" type="file" accept=".swf,application/x-shockwave-flash">
+      <p class="hint">選択したファイルはこのページ内で一時的に読み込みます。サーバーへアップロード・保存はしません。</p>
+    </div>
+
+    <div id="status" class="status" role="status" aria-live="polite">読み込み方法を選んでください。</div>
+
+    <div class="stage-wrap">
+      <div class="stage-head">
+        <strong>プレイヤー画面</strong>
+        <div>
+          <button id="fullscreen" type="button" disabled>全画面</button>
+          <button id="clear" type="button" disabled>クリア</button>
+        </div>
+      </div>
+      <div id="stage"><div class="empty">ここにSWFプレイヤーが表示されます</div></div>
+    </div>
+  </section>
+  <p class="foot">
+    再読み込みすると読み込んだSWFは消えます。ファイルやURLを保存する機能はありません。<br>
+    再生にはRuffle（Flash互換エミュレーター）を使用します。Ruffleの読み込みにはインターネット接続が必要です。
+    一部の古いFlashコンテンツは正常に動作しない場合があります。
+  </p>
+</main>
+
+<script src="https://unpkg.com/@ruffle-rs/ruffle"></script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const stage = $('stage'), status = $('status');
+  let player = null;
+
+  function say(message) { status.textContent = message; }
+  function showTab(which) {
+    const url = which === 'url';
+    $('urlPanel').classList.toggle('hidden', !url);
+    $('filePanel').classList.toggle('hidden', url);
+    $('urlTab').setAttribute('aria-selected', String(url));
+    $('fileTab').setAttribute('aria-selected', String(!url));
+  }
+  function clearPlayer() {
+    if (player) {
+      try { player.remove(); } catch (_) {}
+      player = null;
+    }
+    stage.replaceChildren(Object.assign(document.createElement('div'), {
+      className: 'empty', textContent: 'ここにSWFプレイヤーが表示されます'
+    }));
+    $('fullscreen').disabled = true;
+    $('clear').disabled = true;
+  }
+  function makePlayer() {
+    if (!window.RufflePlayer) {
+      say('Ruffleを読み込めません。インターネット接続を確認して再読み込みしてください。');
+      return null;
+    }
+    clearPlayer();
+    const ruffle = window.RufflePlayer.newest();
+    player = ruffle.createPlayer();
+    player.style.width = '100%';
+    player.style.height = '100%';
+    stage.replaceChildren(player);
+    $('fullscreen').disabled = false;
+    $('clear').disabled = false;
+    return player;
+  }
+  async function loadUrl() {
+    const url = $('swfUrl').value.trim();
+    if (!url) { say('SWFファイルのURLを入力してください。'); return; }
+    try {
+      const parsed = new URL(url);
+      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('http/https URL only');
+      const p = makePlayer();
+      if (!p) return;
+      say('URLから読み込み中…');
+      await p.load({ url: parsed.href });
+      say('読み込みました。再生をお楽しみください。');
+    } catch (err) {
+      say('読み込めませんでした。URLが正しいか、外部サイトのCORS制限がないか確認してください。');
+      console.error(err);
+    }
+  }
+  async function loadFile(file) {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.swf')) {
+      say('SWFファイル（.swf）を選択してください。'); return;
+    }
+    try {
+      const data = await file.arrayBuffer();
+      const p = makePlayer();
+      if (!p) return;
+      say('ファイルを読み込み中…');
+      await p.load({ data });
+      say('読み込みました：' + file.name);
+    } catch (err) {
+      say('ファイルを読み込めませんでした。別のSWFファイルを試してください。');
+      console.error(err);
+    }
+  }
+
+  $('urlTab').addEventListener('click', () => showTab('url'));
+  $('fileTab').addEventListener('click', () => showTab('file'));
+  $('loadUrl').addEventListener('click', loadUrl);
+  $('swfUrl').addEventListener('keydown', e => { if (e.key === 'Enter') loadUrl(); });
+  $('swfFile').addEventListener('change', e => {
+    const file = e.target.files[0];
+    $('fileName').textContent = file ? file.name : 'ファイルが選択されていません';
+    loadFile(file);
+  });
+  $('clear').addEventListener('click', () => {
+    clearPlayer(); $('swfFile').value = ''; $('fileName').textContent = 'ファイルが選択されていません';
+    say('プレイヤーをクリアしました。');
+  });
+  $('fullscreen').addEventListener('click', async () => {
+    if (!player) return;
+    try {
+      if (stage.requestFullscreen) await stage.requestFullscreen();
+    } catch (e) { say('全画面表示にできませんでした。'); }
+  });
+
+  window.addEventListener('beforeunload', clearPlayer);
+  window.addEventListener('load', () => {
+    if (!window.RufflePlayer) say('Ruffleを読み込めません。インターネット接続を確認してください。');
+  });
+})();
+</script>
+</body>
+</html>
